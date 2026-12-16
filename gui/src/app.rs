@@ -286,6 +286,7 @@ pub struct T3ProApp {
     has_unread_error_log: bool,
     logs: VecDeque<String>,
     initial_connect_sent: bool,
+    dwm_initialized: bool,
 }
 
 impl T3ProApp {
@@ -338,6 +339,7 @@ impl T3ProApp {
             has_unread_error_log: false,
             logs: VecDeque::with_capacity(MAX_LOG_ENTRIES),
             initial_connect_sent: false,
+            dwm_initialized: false,
         };
 
         if let Some(font) = loaded_font_name {
@@ -780,6 +782,7 @@ impl T3ProApp {
                     {
                         self.dark_mode = !self.dark_mode;
                         apply_theme(ctx, self.dark_mode);
+                        apply_win32_dwm_attrs(self.dark_mode, i18n::window_title(self.lang));
                     }
                 });
             });
@@ -803,6 +806,7 @@ impl T3ProApp {
                     {
                         self.dark_mode = !self.dark_mode;
                         apply_theme(ctx, self.dark_mode);
+                        apply_win32_dwm_attrs(self.dark_mode, i18n::window_title(self.lang));
                     }
                     if ui
                         .add(toolbar_button(lang.t("EN", "中文"), false, p))
@@ -2168,6 +2172,10 @@ impl T3ProApp {
             self.initial_connect_sent = true;
             self.worker.send(WorkerCmd::Connect);
         }
+        if !self.dwm_initialized {
+            self.dwm_initialized = true;
+            apply_win32_dwm_attrs(self.dark_mode, i18n::window_title(self.lang));
+        }
 
         self.handle_shortcuts(ctx);
         if (self.ui_zoom - self.applied_zoom).abs() > 0.001 {
@@ -2898,6 +2906,45 @@ fn apply_theme(ctx: &egui::Context, dark: bool) {
         );
     });
 }
+
+#[cfg(target_os = "windows")]
+fn apply_win32_dwm_attrs(dark: bool, window_title: &str) {
+    use std::mem::size_of;
+    use std::ptr::null;
+    use windows_sys::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWCP_ROUND, DWMWA_USE_IMMERSIVE_DARK_MODE,
+        DWMWA_WINDOW_CORNER_PREFERENCE,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW;
+
+    let title: Vec<u16> = window_title
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        let hwnd = FindWindowW(null(), title.as_ptr());
+        if hwnd.is_null() {
+            return;
+        }
+        let dark_val: i32 = if dark { 1 } else { 0 };
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+            &dark_val as *const _ as *const _,
+            size_of::<i32>() as u32,
+        );
+        let corner: i32 = DWMWCP_ROUND as i32;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+            &corner as *const _ as *const _,
+            size_of::<i32>() as u32,
+        );
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn apply_win32_dwm_attrs(_dark: bool, _window_title: &str) {}
 
 #[cfg(target_os = "windows")]
 fn current_hms() -> String {

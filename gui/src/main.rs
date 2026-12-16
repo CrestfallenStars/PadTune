@@ -75,6 +75,19 @@ fn configure_cjk_fonts(ctx: &egui::Context) -> Option<String> {
             // Use system CJK as primary proportional font, keeping built-in egui fonts as symbol/emoji fallback.
             if let Some(fam) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
                 fam.insert(0, "system_cjk".to_owned());
+                #[cfg(target_os = "windows")]
+                {
+                    let windir =
+                        std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".to_string());
+                    let segoe_var = PathBuf::from(windir).join("Fonts").join("SegUIVar.ttf");
+                    if let Ok(ui_bytes) = std::fs::read(segoe_var) {
+                        fonts.font_data.insert(
+                            "segoe_ui_var".to_owned(),
+                            Arc::new(egui::FontData::from_owned(ui_bytes)),
+                        );
+                        fam.insert(0, "segoe_ui_var".to_owned());
+                    }
+                }
             }
             // Keep monospace font primary for timestamps/hex, fall back to CJK for Chinese log text.
             if let Some(fam) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
@@ -99,7 +112,47 @@ fn load_app_icon() -> egui::IconData {
     }
 }
 
+#[cfg(target_os = "windows")]
+fn enable_per_monitor_dpi_v2() {
+    use windows_sys::Win32::UI::HiDpi::{
+        SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    };
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn initial_window_size() -> [f32; 2] {
+    use std::mem::zeroed;
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETWORKAREA};
+
+    unsafe {
+        let scale = (GetDpiForSystem().max(96) as f32) / 96.0;
+        let mut work: RECT = zeroed();
+        if SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut work as *mut _ as *mut _, 0) != 0 {
+            let work_w = ((work.right - work.left).max(0) as f32) / scale;
+            let work_h = ((work.bottom - work.top).max(0) as f32) / scale;
+            return [
+                860.0_f32.min(work_w - 80.0).max(460.0),
+                680.0_f32.min(work_h - 80.0).max(400.0),
+            ];
+        }
+    }
+    [860.0, 680.0]
+}
+
+#[cfg(not(target_os = "windows"))]
+fn initial_window_size() -> [f32; 2] {
+    [860.0, 680.0]
+}
+
 fn main() -> eframe::Result<()> {
+    #[cfg(target_os = "windows")]
+    enable_per_monitor_dpi_v2();
+
     let initial_lang = i18n::Lang::detect_default();
     let lang_atomic = Arc::new(AtomicU8::new(initial_lang as u8));
 
@@ -108,7 +161,7 @@ fn main() -> eframe::Result<()> {
             .with_title(i18n::window_title(initial_lang))
             .with_app_id("PadTune")
             .with_icon(Arc::new(load_app_icon()))
-            .with_inner_size([860.0, 680.0])
+            .with_inner_size(initial_window_size())
             .with_min_inner_size([460.0, 400.0]),
         ..Default::default()
     };
