@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to publish (e.g. v4.5.0)'
+        description: 'Release tag to publish (e.g. v4.6.0)'
         required: true
         type: string
 
@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   build-and-release:
-    name: Build & Publish GitHub Release
+    name: Build Firmware + GUI & Publish GitHub Release
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -39,6 +39,11 @@ jobs:
             echo "prerelease=false" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
       - name: Install MinGW-w64 (win32 threads), pefile, and zip
         run: |
           sudo apt-get update
@@ -51,16 +56,24 @@ jobs:
 
       - name: Cache Cargo dependencies and build artifacts
         uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: gui -> target
 
-      - name: Run unit tests
+      - name: Build v4.5 custom firmware & verify deterministic baseline parity
+        run: |
+          python3 firmware/build_firmware.py --out-dir dist_fw --verify-baseline
+
+      - name: Run GUI unit tests (EN & ZH)
+        working-directory: gui
         run: cargo test --locked -- --nocapture
 
-      - name: Build Windows x86_64 release binary
+      - name: Build Windows x86_64 GUI release binary
+        working-directory: gui
         run: cargo build --release --locked --target x86_64-pc-windows-gnu
 
-      - name: Verify PE headers, embedded resources, and zero external DLL dependencies
+      - name: Verify GUI PE headers, embedded resources, and zero external DLLs
         run: |
-          python3 - "target/x86_64-pc-windows-gnu/release/PadTune.exe" <<'PYEOF'
+          python3 - "gui/target/x86_64-pc-windows-gnu/release/PadTune.exe" <<'PYEOF'
           import os, sys, hashlib, pefile
 
           exe = sys.argv[1]
@@ -96,25 +109,42 @@ jobs:
       - name: Package release assets and checksums
         run: |
           TAG="${{ steps.meta.outputs.tag }}"
-          EXE="target/x86_64-pc-windows-gnu/release/PadTune.exe"
+          GUI_EXE="gui/target/x86_64-pc-windows-gnu/release/PadTune.exe"
+          FW_ORIG_NAME="GDF-G560159(G_For_T3P_V2.06)_5FFD_V1.0_241112.exe"
+          FW_ASSET_NAME="GDF-G560159.G_For_T3P_V2.06._5FFD_V1.0_241112.exe"
+          FW_EXE="dist_fw/${FW_ORIG_NAME}"
+          ZIP_NAME="GameSir_T3Pro_TarantulaPro_Toolkit_${TAG}_win64.zip"
+
           mkdir -p dist "${RUNNER_TEMP}/pkg"
-          cp -f "$EXE" dist/PadTune.exe
-          cp -f "$EXE" "${RUNNER_TEMP}/pkg/PadTune.exe"
+          cp -f "$GUI_EXE" "dist/PadTune.exe"
+          cp -f "$FW_EXE" "dist/${FW_ASSET_NAME}"
+
+          cp -f "$GUI_EXE" "${RUNNER_TEMP}/pkg/PadTune.exe"
+          cp -f "$FW_EXE" "${RUNNER_TEMP}/pkg/${FW_ORIG_NAME}"
           cp -f README.md "${RUNNER_TEMP}/pkg/README.md"
-          (cd "${RUNNER_TEMP}/pkg" && zip -9 "${GITHUB_WORKSPACE}/dist/PadTune_${TAG}_win64.zip" PadTune.exe README.md)
-          (cd dist && sha256sum PadTune.exe "PadTune_${TAG}_win64.zip" > SHA256SUMS.txt)
+          cp -f README_ZH.md "${RUNNER_TEMP}/pkg/README_ZH.md"
+          (cd "${RUNNER_TEMP}/pkg" && zip -9 "${GITHUB_WORKSPACE}/dist/${ZIP_NAME}" PadTune.exe "${FW_ORIG_NAME}" README.md README_ZH.md)
+
+          (cd dist && sha256sum PadTune.exe "${FW_ASSET_NAME}" "${ZIP_NAME}" > SHA256SUMS.txt)
           cat dist/SHA256SUMS.txt
 
-      - name: Build release notes
+      - name: Build bilingual release notes
         run: |
           TAG="${{ steps.meta.outputs.tag }}"
+          FW_ASSET_NAME="GDF-G560159.G_For_T3P_V2.06._5FFD_V1.0_241112.exe"
+          ZIP_NAME="GameSir_T3Pro_TarantulaPro_Toolkit_${TAG}_win64.zip"
           {
-            echo "## PadTune ${TAG}"
+            echo "## GameSir T3 Pro / Tarantula Pro Toolkit ${TAG}"
             echo ""
-            echo "### Artifacts"
-            echo "- \`PadTune.exe\` — Windows 64 位单文件免安装控制端（零外部 DLL 依赖，内嵌图标与版本资源）"
-            echo "- \`PadTune_${TAG}_win64.zip\` — 包含 \`PadTune.exe\` 与 \`README.md\` 的发布压缩包"
-            echo "- \`SHA256SUMS.txt\` — SHA-256 校验和清单"
+            echo "### Flashing Tip / 刷写提示"
+            echo "- **EN**: Connect via wired USB, close *GameSir Connect*, hold **\`HOME + X + Y\`** until **ONLY the two middle channel LEDs light up**, then release to enter ISP mode, and run the firmware updater EXE."
+            echo "- **中文**：有线连接手柄并关闭 *GameSir Connect*，按住 **\`HOME + X + Y\`** 直到**看到 4 颗通道指示灯变成只有中间两颗亮起后再松手**，然后运行固件升级器 EXE 完成刷写。"
+            echo ""
+            echo "### Artifacts / 发布附件"
+            echo "- \`${ZIP_NAME}\` — Full Windows 64-bit bundle (\`PadTune.exe\`, v4.5 firmware updater, \`README.md\`, \`README_ZH.md\`)"
+            echo "- \`PadTune.exe\` — Standalone bilingual (EN / 中文) Windows 64-bit control utility (zero external DLLs)"
+            echo "- \`${FW_ASSET_NAME}\` — CI-built Option B v4.5 custom firmware updater (PE & Authenticode intact)"
+            echo "- \`SHA256SUMS.txt\` — SHA-256 verification checksums"
             echo ""
             echo "### Checksums"
             echo '```text'
@@ -133,10 +163,10 @@ jobs:
           fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/* --clobber
-            gh release edit "$TAG" --notes-file "${RUNNER_TEMP}/release_notes.md" $PRERELEASE_FLAG
+            gh release edit "$TAG" --title "GameSir T3 Pro / Tarantula Pro Toolkit ${TAG}" --notes-file "${RUNNER_TEMP}/release_notes.md" $PRERELEASE_FLAG
           else
             gh release create "$TAG" dist/* \
-              --title "PadTune ${TAG}" \
+              --title "GameSir T3 Pro / Tarantula Pro Toolkit ${TAG}" \
               --notes-file "${RUNNER_TEMP}/release_notes.md" \
               $PRERELEASE_FLAG
           fi

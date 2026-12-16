@@ -1,7 +1,13 @@
 /target/
+/gui/target/
 /dist/
+/firmware/out/
+/firmware/extracted/
 /.toolchain/
+__pycache__/
+*.pyc
 *.exe
+!firmware/stock/GDF-G560159(G_For_T3P_V2.06)_5FFD_V1.0_241112.exe
 *.zip
 .DS_Store
 Thumbs.db

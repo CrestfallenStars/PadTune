@@ -12,8 +12,36 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test-and-build:
-    name: Rust Tests & Windows x64 Build
+  firmware-build:
+    name: Firmware v4.5 Reproducible Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Build v4.5 custom firmware & verify deterministic SHA-256 parity
+        run: |
+          python3 firmware/build_firmware.py --out-dir dist_fw --verify-baseline
+
+      - name: Smoke-test stock firmware extractor
+        run: |
+          python3 firmware/extract_stock.py --out-dir /tmp/stock_check --no-disasm
+          ls -lh /tmp/stock_check
+
+      - name: Upload Firmware Updater artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Firmware-v4.5-Updater
+          path: dist_fw/GDF-G560159(G_For_T3P_V2.06)_5FFD_V1.0_241112.exe
+          retention-days: 7
+
+  gui-build:
+    name: Bilingual Desktop Control Tool (Win64)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -31,21 +59,25 @@ jobs:
 
       - name: Cache Cargo dependencies and build artifacts
         uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: gui -> target
 
       - name: Verify cross-compiler and resource compiler
         run: |
           x86_64-w64-mingw32-gcc --version
           x86_64-w64-mingw32-windres --version
 
-      - name: Run unit tests
+      - name: Run unit tests (EN & ZH layout + protocol)
+        working-directory: gui
         run: cargo test --locked -- --nocapture
 
       - name: Build Windows x86_64 release binary
+        working-directory: gui
         run: cargo build --release --locked --target x86_64-pc-windows-gnu
 
       - name: Verify PE headers, embedded resources, and zero external DLL dependencies
         run: |
-          python3 - "target/x86_64-pc-windows-gnu/release/PadTune.exe" <<'PYEOF'
+          python3 - "gui/target/x86_64-pc-windows-gnu/release/PadTune.exe" <<'PYEOF'
           import os, sys, hashlib, pefile
 
           exe = sys.argv[1]
@@ -84,9 +116,9 @@ jobs:
           print("\n[PASS] PadTune.exe verified: Icon + VersionInfo + ZERO external DLLs!")
           PYEOF
 
-      - name: Upload PadTune.exe artifact
+      - name: Upload Control Tool artifact
         uses: actions/upload-artifact@v4
         with:
-          name: PadTune-win64
-          path: target/x86_64-pc-windows-gnu/release/PadTune.exe
+          name: ControlTool-win64
+          path: gui/target/x86_64-pc-windows-gnu/release/PadTune.exe
           retention-days: 7

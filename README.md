@@ -1,55 +1,93 @@
-# PadTune — GameSir T3 Pro 增强固件与控制端（Rust + egui 版）
+**English | [简体中文](README_ZH.md)**
 
-## V4.5 更新内容
+# GameSir T3 Pro / Tarantula Pro — Custom Firmware & Control Toolkit
 
-1. **新增：原厂低电量顶部灯带红灯警示闪烁独立开关（固件 Hook 10 + GUI 开关 + 实时触发状态提示）**：
-   - **根因定位**：通过逆向原厂固件电池监控与 RGB 状态机发现，当非充电状态下平滑滤波电压 `b[g+836] ≤ 1725`（即 `≤ 3.450 V`，在静置约 15%~16%、大震动或无线瞬态压降下往往更早触发）时，原厂固件会置位 `b[g+820] = 1`，并在 `0x01C54C` 处周期性（约每 20.3 秒）调用 `rgb_fill_helper(layer=0, region=4, enable=1, 0x00FF00)`，强制让顶部 5 颗 RGB 灯带红灯双闪。
-   - **固件级可控拦截**（已编入新版 `GDF-G560159(G_For_T3P_V2.06)_5FFD_V1.0_241112.exe`，代码洞 `1652 / 2080 B`，余 `428 B`，原厂 PE 与数字签名原封不动，旧版 Flash VM ID 45 配置 100% 自动无缝兼容）：
-     - 在 `CustomCfg.flags` 分配 `bit 4 (0x10)` 作为 **`low_bar_en`**（**默认关闭**，升级自 v4.1 刷入后自动默认关闭且保留全部原有 Flash 配置）。
-     - 新增 **Hook 10 (`0x01C54C` → `hook_low_batt_bar_check`)**：关闭时清零红闪相位计数器 `h[g+374]` 并返回 `0`，下一帧（~32.45 ms）即刻恢复正常灯效，无残留红灯；开启时 100% 还原原厂低电红灯双闪行为。
-     - **完全保留 3.33 V 硬件安全关机保护**：仅屏蔽低电警示灯带动画，绝不干涉 `b[g+664]`（`≤ 3.328 V` 连续 10 次采样自动安全关机）与 4 颗电量指示灯的自定义 `< T1` 低电闪烁提示。
-     - 在 `0x06F1/0x06F2` 回包 `status_bits` 空闲位 `bit 7 (0x80)` 实时上报原厂低电触发状态（`b[g+820] != 0`）。
-   - **GUI 控制端升级（PadTune v4.5.0）**：
-     - 在「顶部灯带与全局 RGB 亮度」卡片新增 **「低电量时启用原厂顶部灯带红灯警示闪烁」** 复选框（紧邻原厂充电灯带开关，支持内存实时预览、一键写入 Flash 与恢复默认重置）。
-     - 当手柄处于 `≤ 3.45 V` 原厂低电触发区间时，开关旁自动亮起实时状态徽章（`原厂低电已触发 · 已屏蔽` 或 `低电警示触发中`），所见即所得。
-     - 新增协议位宽与表单未保存状态追踪单元测试，并扩展无头多尺寸布局几何单元测试（覆盖 `1360×820` → `360×340` 全尺寸 0 越界、0 消失）。
-2. **继承 V4.1 全部特性**：
-   - 固件级 4 颗电量指示灯全节点 **±2% 双向滞回 + 约 1.56 秒（48 ticks）连续确认防抖**（覆盖 `T1 / T2 / T3 / T4 / 100%`，开机关机/插拔充电/调参即时生效）。
-   - 自顶向下显式宽度预算与全自动单/双栏响应式布局（≥ `860pt` 双栏，`< 860pt` 单列居中）。
-   - 全局 RGB 0%~100% 无级亮度调节、动态软件满电钳位电压（3.90 V ~ 4.25 V，默认 4.15 V）、5 段阈值可视化色带、双电量仪表卡片对照、原生 Win32 系统托盘图标（基于 Lucide `gamepad-2`）与 4 秒恢复默认二次确认。
+Custom firmware (`v4.5`) and bilingual desktop control utility (`v4.6`) for **GameSir T3 Pro / Tarantula Pro** controllers (`G560159` / JieLi `AC695X` `BR23`), built from zero via full binary reverse engineering.
 
-## 下载与发布附件（GitHub Releases）
+---
 
-本仓库仅托管控制端 Rust 源码、图标资产与 GitHub Actions CI/Release 构建配置；预编译产物与增强版固件升级器请在 **[GitHub Releases](https://github.com/CrestfallenStars/PadTune/releases)** 获取：
+## Key Features
 
-| 发布附件 | 说明 |
+- **4-LED Battery Percentage Gauge**: Converts the 4 blue channel LEDs into a customizable battery level meter (toggleable ON/OFF, reversible drain direction, custom thresholds `T1–T4`, configurable charging/low-battery blink dividers, built-in `±2%` hysteresis & ~1.56s debounce).
+- **Dynamic Power & Idle Timers**: Override fixed OEM timeouts with `0` (Never) or `1–600` minutes for wireless auto-sleep and wired RGB idle-off (32-bit counter).
+- **Stepless Global RGB Dimming (0–100%)**: Linearly scales all 13 WS2812 RGB LEDs without affecting the 4 GPIO battery indicators.
+- **Configurable Full-Charge Voltage Clamp (`3.90 V – 4.25 V`)**: Prevents premature `100%` readout caused by the stock `4.06 V` ceiling (default `4.15 V`).
+- **Top Lightbar Toggles**: Independently suppress the stock charging lightbar blink and the stock `≤ 3.45 V` low-battery red flash warning (Hook 10), while preserving `3.33 V` hardware safety cutoff.
+- **Live USB & 2.4G Wireless Control**: Custom Vendor HID protocol (`0x06F1` / `0x06F2`) persisted to Flash `VM ID 45`, with a zero-DLL standalone Windows GUI (`EN / 中文` live toggle + system tray).
+
+---
+
+## Usage
+
+### 1. Download
+Grab the latest release from **[GitHub Releases](https://github.com/CrestfallenStars/gamesir-t3pro-tarantula-pro-toolkit/releases)**:
+- `GDF-G560159.G_For_T3P_V2.06._5FFD_V1.0_241112.exe` — CI-built v4.5 custom firmware updater (or inside the `.zip` bundle)
+- `PadTune.exe` — Bilingual standalone Windows 64-bit control utility
+
+### 2. Flash Custom Firmware (Required Once)
+1. Close official **GameSir Connect** or any software accessing the controller.
+2. Connect the controller via **wired USB**.
+3. Hold **`HOME + X + Y`** together — **watch the 4 channel LEDs and wait until ONLY the two middle LEDs light up, then release**. (The controller enters ISP/firmware update mode.)
+4. Run `GDF-G560159(G_For_T3P_V2.06)_5FFD_V1.0_241112.exe` from a normal local folder (e.g. Desktop or `D:\`) and click **Update Firmware**.
+
+> **Factory Recovery**: To revert to 100% stock OEM firmware at any time, enter the same ISP mode and run [`firmware/stock/GDF-G560159(G_For_T3P_V2.06)_5FFD_V1.0_241112.exe`](firmware/stock/GDF-G560159(G_For_T3P_V2.06)_5FFD_V1.0_241112.exe).
+
+### 3. Configure & Monitor
+1. Connect via **2.4G dongle (`PID=0x103E`)** or **wired USB** (keep *GameSir Connect* closed).
+2. Launch `PadTune.exe` (switch `EN / 中文` in the top-right bar anytime):
+   - **Preview in RAM**: Instant live test without touching Flash.
+   - **Apply & Save to Flash (`Ctrl+S`)**: Persists settings across power cycles.
+
+---
+
+## Repository Structure
+
+| Path | Purpose |
 |---|---|
-| `PadTune.exe` | **Windows 64 位单文件免安装控制端**（`WINDOWS_GUI` 无黑框，内嵌多尺寸手柄图标与版本信息，零外部 DLL 依赖，由 GitHub Actions 自动编译并校验） |
-| `PadTune_v4.5.0_win64.zip` | 包含 `PadTune.exe` 与 `README.md` 的 Windows 64 位发布压缩包 |
-| `GDF-G560159(G_For_T3P_V2.06)_5FFD_V1.0_241112.exe` | **Option B v4.5 增强版固件升级器（含 Hook 10 原厂低电警示灯带开关 + v4.1 全节点电量灯滞回防抖）**（原厂 PE 与数字签名原封不动） |
-| `SHA256SUMS.txt` | 各发布附件的 SHA-256 校验和清单 |
+| [`firmware/`](firmware/) | Reproducible v4.5 firmware pipeline (`src/cave_v45.s`, `build_firmware.py`), stock v2.06 updater (`stock/`), `pi32v2isa` assembler/linker/disassembler (`tools/`), stock extractor (`extract_stock.py`), HID probe (`probe_hid.py`), and legacy RE scripts (`legacy/`) |
+| [`gui/`](gui/) | Bilingual Rust + `eframe` (`egui`) Windows GUI source (`src/`), icons/version resource (`assets/`), and cross-compile script (`build_windows.sh`) |
+| [`docs/`](docs/) | Full technical & RE documentation ([`DEVELOPMENT.md`](docs/DEVELOPMENT.md) / [`DEVELOPMENT_ZH.md`](docs/DEVELOPMENT_ZH.md) + historical notes in [`docs/archive/`](docs/archive/)) |
+| [`scripts/`](scripts/) | Prototype Python/Tkinter HID control tool (`t3pro_control_gui.py`) |
 
-## Windows 使用说明
+---
 
-1. **刷入 v4.5 增强固件**：有线连接手柄，按住 `HOME + X + Y` 约 3 秒进入升级模式，运行 Release 附件中的 `GDF-G560159(G_For_T3P_V2.06)_5FFD_V1.0_241112.exe` 完成刷写（此前保存在手柄 Flash 内的配置会自动保留，且原厂低电红灯警示默认处于关闭状态）。
-2. 通过 **2.4G 接收器（PID=0x103E）** 或 **有线 USB** 连接手柄；请先关闭官方 *GameSir Connect* 以免占用 Vendor HID 通道。
-3. 双击运行 `PadTune.exe`，在「顶部灯带与全局 RGB 亮度」卡片即可随时勾选/取消 **「低电量时启用原厂顶部灯带红灯警示闪烁」**，支持「仅内存实时预览」或「应用并保存到手柄 Flash」。
+## Development & Building from Source
 
-## 开源图标致谢
+### Build the v4.5 Firmware Updater (Python 3.10+, Zero Third-Party Deps)
+```bash
+python firmware/build_firmware.py --out-dir firmware/out --verify-baseline
+```
+Extracts stock code, assembles `firmware/src/cave_v45.s`, patches all 12 hook sites, recalculates all container CRCs, and verifies deterministic SHA-256 parity across `cave`, `app_area`, `flash.bin`, and `embedded_blob.bin`.
 
-- 应用与系统托盘手柄图标基于 **[Lucide Icons](https://lucide.dev/)** 的 `gamepad-2`（[ISC License](https://github.com/lucide-icons/lucide/blob/main/LICENSE)）。
+Extract stock layers & full `pi32v2` disassembly when developing new hooks:
+```bash
+python firmware/extract_stock.py
+```
 
-## 从源码重新编译（Linux 交叉编译 Windows 64 位）
-
-在 Ubuntu / Debian 上安装交叉编译依赖（注意使用 `win32` 线程模型以避免引入 `libwinpthread-1.dll`）：
-
+### Build the Windows Control Tool (Linux → Windows x64 Cross-Compile)
 ```bash
 sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64-win32 binutils-mingw-w64-x86-64 python3-pefile
 rustup target add x86_64-pc-windows-gnu
+cd gui && ./build_windows.sh
 ```
 
-然后在仓库根目录运行单元测试、交叉编译与 PE 零外部 DLL 校验：
+---
 
-```bash
-./build_windows.sh
-```
+## Future Development & Suggestions
+
+- **Unused Code Cave Headroom**: `tone/paired.wtg` still has **428 bytes** free (`1652 / 2080 B`), and adjacent speakerless `tone/*.wtg` slots (`record.wtg`, `rtc.wtg`, `pc.wtg`) offer **3,990+ extra bytes** inside the XIP decryption window.
+- **Forward-Compatible Flash Storage**: `CustomCfg` (`VM ID 45`, 24 bytes) reserves bytes `+16..+21` (`reserved[6]`) and `flags` bits `5–7` for new options without invalidating existing user Flash configs.
+- **Ideas for Next Features**:
+  - Per-channel / custom RGB color presets or low-battery breathing curves via `rgb_fill_helper` (`0x01013E`).
+  - Stick deadzone / trigger curve or hardware turbo/macro hooks stored in `reserved[6]`.
+  - Native Linux (`hidraw`) / macOS (`IOHIDManager`) transport backend in `gui/src/hid.rs`.
+
+See [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) for the complete memory map, hook table, HID protocol spec, and step-by-step extension guide.
+
+---
+
+## Credits & Disclaimer
+
+- Application & tray icon based on [Lucide Icons](https://lucide.dev/) `gamepad-2` (ISC License).
+- `pi32v2isa` assembler/linker/disassembler by Julius Vitkauskas ([`firmware/tools/README_pi32v2isa.txt`](firmware/tools/README_pi32v2isa.txt), MIT-0).
+- Custom firmware is provided as-is; always keep the stock updater in `firmware/stock/` for recovery.
