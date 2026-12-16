@@ -1,0 +1,142 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to publish (e.g. v4.5.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Build & Publish GitHub Release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve release metadata
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          if echo "$TAG" | grep -Eq '-(alpha|beta|rc)'; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install MinGW-w64 (win32 threads), pefile, and zip
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-mingw-w64-x86-64-win32 binutils-mingw-w64-x86-64 python3-pefile zip
+
+      - name: Install Rust toolchain with Windows GNU target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+
+      - name: Cache Cargo dependencies and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run unit tests
+        run: cargo test --locked -- --nocapture
+
+      - name: Build Windows x86_64 release binary
+        run: cargo build --release --locked --target x86_64-pc-windows-gnu
+
+      - name: Verify PE headers, embedded resources, and zero external DLL dependencies
+        run: |
+          python3 - "target/x86_64-pc-windows-gnu/release/PadTune.exe" <<'PYEOF'
+          import os, sys, hashlib, pefile
+
+          exe = sys.argv[1]
+          pe = pefile.PE(exe)
+          size = os.path.getsize(exe)
+          sha = hashlib.sha256(open(exe, "rb").read()).hexdigest()
+          print(f"EXE Path  : {exe}")
+          print(f"File Size : {size:,} bytes ({size / (1024 * 1024):.2f} MiB)")
+          print(f"SHA256    : {sha}")
+          print(f"Machine   : 0x{pe.FILE_HEADER.Machine:04X} (x86_64=0x8664)")
+          print(f"Subsystem : {pe.OPTIONAL_HEADER.Subsystem} (2=WINDOWS_GUI)")
+
+          dll_map = {}
+          for entry in getattr(pe, "DIRECTORY_ENTRY_IMPORT", []):
+              name = entry.dll.decode("ascii", errors="replace").lower()
+              dll_map[name] = dll_map.get(name, 0) + len(entry.imports)
+
+          forbidden_substrings = ("libgcc", "libwinpthread", "libstdc++", "mingw", "python", "vcruntime", "msvcp")
+          bad = [d for d in dll_map if any(sub in d for sub in forbidden_substrings)]
+          assert not bad, f"Unexpected external DLL dependencies: {bad}"
+          assert pe.FILE_HEADER.Machine == 0x8664, "Binary is not x86_64"
+          assert pe.OPTIONAL_HEADER.Subsystem == 2, "Binary is not WINDOWS_GUI"
+
+          res_ids = []
+          if hasattr(pe, "DIRECTORY_ENTRY_RESOURCE"):
+              for e in pe.DIRECTORY_ENTRY_RESOURCE.entries:
+                  res_ids.append(e.id)
+          assert 3 in res_ids and 14 in res_ids, "Missing embedded RT_ICON / RT_GROUP_ICON!"
+          assert 16 in res_ids, "Missing embedded RT_VERSION!"
+          print("[PASS] PadTune.exe verified: Icon + VersionInfo + ZERO external DLLs!")
+          PYEOF
+
+      - name: Package release assets and checksums
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          EXE="target/x86_64-pc-windows-gnu/release/PadTune.exe"
+          mkdir -p dist "${RUNNER_TEMP}/pkg"
+          cp -f "$EXE" dist/PadTune.exe
+          cp -f "$EXE" "${RUNNER_TEMP}/pkg/PadTune.exe"
+          cp -f README.md "${RUNNER_TEMP}/pkg/README.md"
+          (cd "${RUNNER_TEMP}/pkg" && zip -9 "${GITHUB_WORKSPACE}/dist/PadTune_${TAG}_win64.zip" PadTune.exe README.md)
+          (cd dist && sha256sum PadTune.exe "PadTune_${TAG}_win64.zip" > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+
+      - name: Build release notes
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          {
+            echo "## PadTune ${TAG}"
+            echo ""
+            echo "### Artifacts"
+            echo "- \`PadTune.exe\` — Windows 64 位单文件免安装控制端（零外部 DLL 依赖，内嵌图标与版本资源）"
+            echo "- \`PadTune_${TAG}_win64.zip\` — 包含 \`PadTune.exe\` 与 \`README.md\` 的发布压缩包"
+            echo "- \`SHA256SUMS.txt\` — SHA-256 校验和清单"
+            echo ""
+            echo "### Checksums"
+            echo '```text'
+            cat dist/SHA256SUMS.txt
+            echo '```'
+          } > "${RUNNER_TEMP}/release_notes.md"
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          PRERELEASE_FLAG=""
+          if [ "${{ steps.meta.outputs.prerelease }}" = "true" ]; then
+            PRERELEASE_FLAG="--prerelease"
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+            gh release edit "$TAG" --notes-file "${RUNNER_TEMP}/release_notes.md" $PRERELEASE_FLAG
+          else
+            gh release create "$TAG" dist/* \
+              --title "PadTune ${TAG}" \
+              --notes-file "${RUNNER_TEMP}/release_notes.md" \
+              $PRERELEASE_FLAG
+          fi

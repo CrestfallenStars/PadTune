@@ -1,0 +1,119 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod app;
+mod hid;
+mod protocol;
+mod tray;
+mod worker;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use eframe::egui;
+
+/// Load a Chinese-capable system font at runtime so egui renders CJK cleanly with no tofu boxes.
+fn configure_cjk_fonts(ctx: &egui::Context) -> Option<String> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+
+    #[cfg(target_os = "windows")]
+    {
+        let font_files = [
+            "msyh.ttc",   // Microsoft YaHei (Win10/11 default)
+            "msyhbd.ttc", // Microsoft YaHei Bold
+            "msyhl.ttc",  // Microsoft YaHei Light
+            "simhei.ttf", // SimHei
+            "simsun.ttc", // SimSun
+        ];
+
+        if let Ok(windir) = std::env::var("WINDIR") {
+            let dir = PathBuf::from(windir).join("Fonts");
+            for f in &font_files {
+                candidates.push(dir.join(f));
+            }
+        }
+        let fallback_dir = PathBuf::from(r"C:\Windows\Fonts");
+        for f in &font_files {
+            let p = fallback_dir.join(f);
+            if !candidates.contains(&p) {
+                candidates.push(p);
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        for p in [
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+            "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+            "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
+        ] {
+            candidates.push(PathBuf::from(p));
+        }
+    }
+
+    for path in candidates {
+        if let Ok(bytes) = std::fs::read(&path) {
+            let font_name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("system-cjk")
+                .to_string();
+
+            let mut fonts = egui::FontDefinitions::default();
+            // Index 0 in `.ttc` collections (e.g. msyh.ttc) is the regular face.
+            let mut font_data = egui::FontData::from_owned(bytes);
+            font_data.index = 0;
+
+            fonts
+                .font_data
+                .insert("system_cjk".to_owned(), Arc::new(font_data));
+
+            // Use system CJK as primary proportional font, keeping built-in egui fonts as symbol/emoji fallback.
+            if let Some(fam) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
+                fam.insert(0, "system_cjk".to_owned());
+            }
+            // Keep monospace font primary for timestamps/hex, fall back to CJK for Chinese log text.
+            if let Some(fam) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
+                fam.push("system_cjk".to_owned());
+            }
+
+            ctx.set_fonts(fonts);
+            return Some(font_name);
+        }
+    }
+
+    None
+}
+
+/// Load the embedded 64x64 RGBA application icon (based on Lucide `gamepad-2`, ISC License).
+fn load_app_icon() -> egui::IconData {
+    const ICON_RGBA: &[u8] = include_bytes!("../assets/padtune_64.rgba");
+    egui::IconData {
+        rgba: ICON_RGBA.to_vec(),
+        width: 64,
+        height: 64,
+    }
+}
+
+fn main() -> eframe::Result<()> {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("PadTune v4.5 — GameSir T3 Pro 控制台")
+            .with_app_id("PadTune")
+            .with_icon(Arc::new(load_app_icon()))
+            .with_inner_size([860.0, 680.0])
+            .with_min_inner_size([460.0, 400.0]),
+        ..Default::default()
+    };
+
+    eframe::run_native(
+        "PadTune",
+        options,
+        Box::new(|cc| {
+            let loaded_font = configure_cjk_fonts(&cc.egui_ctx);
+            Ok(Box::new(app::T3ProApp::new(cc, loaded_font)))
+        }),
+    )
+}
