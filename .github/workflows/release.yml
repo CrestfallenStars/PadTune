@@ -73,7 +73,7 @@ jobs:
 
       - name: Verify GUI PE headers, embedded resources, and zero external DLLs
         run: |
-          python3 - "gui/target/x86_64-pc-windows-gnu/release/PadTune.exe" <<'PYEOF'
+          /usr/bin/python3 - "gui/target/x86_64-pc-windows-gnu/release/PadTune.exe" <<'PYEOF'
           import os, sys, hashlib, pefile
 
           exe = sys.argv[1]
